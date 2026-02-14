@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Image Draw | Camera Tracing Tool</title>
+    <style>
+        :root {
+            --bg-glass: rgba(255, 255, 255, 0.15);
+            --bg-glass-heavy: rgba(255, 255, 255, 0.3);
+            --accent: #eee;
+            --text: #fff;
+            --radius: 20px;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+            user-select: none;
+            -webkit-user-drag: none;
+        }
+
+        body,
+        html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            color: var(--text);
+        }
+
+        #app {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        /* Camera Feed */
+        #camera-video {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            z-index: 1;
+            transition: transform 0.3s ease;
+        }
+
+        #camera-video.mirrored {
+            transform: scaleX(-1);
+        }
+
+        /* Overlay Image Container */
+        #overlay-container {
+            position: absolute;
+            z-index: 2;
+            pointer-events: auto;
+            touch-action: none;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            will-change: transform;
+        }
+
+        #overlay-image {
+            max-width: none;
+            opacity: 0.5;
+            filter: blur(0px);
+            transition: opacity 0.1s linear, filter 0.1s linear;
+        }
+
+        #overlay-image.high-contrast {
+            filter: grayscale(100%) contrast(200%) brightness(150%);
+        }
+
+        /* UI HUD */
+        #hud {
+            position: absolute;
+            bottom: 24px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10;
+            width: 90%;
+            max-width: 400px;
+            background: var(--bg-glass);
+            backdrop-filter: blur(15px);
+            -webkit-backdrop-filter: blur(15px);
+            border-radius: var(--radius);
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            transition: transform 0.4s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        #hud.hidden {
+            transform: translate(-50%, 150%);
+            opacity: 0;
+        }
+
+        .control-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .control-row label {
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            width: 70px;
+            flex-shrink: 0;
+            opacity: 0.8;
+        }
+
+        input[type="range"] {
+            flex-grow: 1;
+            accent-color: var(--accent);
+            cursor: pointer;
+        }
+
+        .button-group {
+            display: flex;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .btn {
+            background: var(--bg-glass-heavy);
+            border: none;
+            color: white;
+            padding: 10px;
+            border-radius: 12px;
+            cursor: pointer;
+            flex: 1;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 14px;
+            transition: background 0.2s;
+        }
+
+        .btn:active {
+            background: rgba(255, 255, 255, 0.4);
+        }
+
+        .btn.active {
+            background: rgba(255, 255, 255, 0.5);
+            box-shadow: 0 0 10px rgba(255, 255, 255, 0.2);
+        }
+
+        /* Hidden File Input */
+        #file-input {
+            display: none;
+        }
+
+        /* Toggle Button (when HUD is hidden) */
+        #hud-toggle {
+            position: absolute;
+            bottom: 24px;
+            right: 24px;
+            z-index: 11;
+            width: 50px;
+            height: 50px;
+            border-radius: 50%;
+            background: var(--bg-glass-heavy);
+            backdrop-filter: blur(10px);
+            border: none;
+            color: white;
+            cursor: pointer;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 24px;
+            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
+        }
+
+        /* Icons (Simple SVG fallback or text) */
+        .icon {
+            width: 20px;
+            height: 20px;
+            stroke: currentColor;
+            fill: none;
+            stroke-width: 2;
+            stroke-linecap: round;
+            stroke-linejoin: round;
+        }
+    </style>
+</head>
+
+<body>
+
+    <div id="app">
+        <video id="camera-video" autoplay playsinline muted></video>
+
+        <div id="overlay-container">
+            <img id="overlay-image" src="" alt="" style="display: none;">
+        </div>
+
+        <button id="hud-toggle">⚙️</button>
+
+        <div id="hud">
+            <div class="control-row">
+                <label>Opacity</label>
+                <input type="range" id="opacity-slider" min="0" max="1" step="0.01" value="0.5">
+            </div>
+
+            <div class="control-row">
+                <label>Scale</label>
+                <input type="range" id="scale-slider" min="0.1" max="5" step="0.05" value="1">
+            </div>
+
+            <div class="button-group">
+                <button class="btn" id="upload-btn" title="Upload Image">➕</button>
+                <button class="btn" id="mirror-btn" title="Mirror Camera">↔️</button>
+                <button class="btn" id="contrast-btn" title="High Contrast">🌓</button>
+                <button class="btn" id="lock-btn" title="Lock Interactions">🔓</button>
+                <button class="btn" id="reset-btn" title="Reset Image">🔄</button>
+            </div>
+        </div>
+
+        <input type="file" id="file-input" accept="image/*">
+    </div>
+
+    <script>
+        // State management
+        const state = {
+            x: 0,
+            y: 0,
+            scale: 1,
+            initialDistance: 0,
+            initialScale: 1,
+            isDragging: false,
+            isPinching: false,
+            isLocked: false,
+            isMirrored: false,
+            isHighContrast: false,
+            pointers: new Map(),
+            lastPointerPos: { x: 0, y: 0 }
+        };
+
+        // Elements
+        const video = document.getElementById('camera-video');
+        const container = document.getElementById('overlay-container');
+        const image = document.getElementById('overlay-image');
+        const hud = document.getElementById('hud');
+        const hudToggle = document.getElementById('hud-toggle');
+        const fileInput = document.getElementById('file-input');
+        const uploadBtn = document.getElementById('upload-btn');
+        const opacitySlider = document.getElementById('opacity-slider');
+        const scaleSlider = document.getElementById('scale-slider');
+        const mirrorBtn = document.getElementById('mirror-btn');
+        const contrastBtn = document.getElementById('contrast-btn');
+        const lockBtn = document.getElementById('lock-btn');
+        const resetBtn = document.getElementById('reset-btn');
+
+        // Initialization: Camera
+        async function initCamera() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment' },
+                    audio: false
+                });
+                video.srcObject = stream;
+            } catch (err) {
+                console.error("Camera access denied:", err);
+                alert("Camera access is required for this app.");
+            }
+        }
+
+        // Image Upload
+        uploadBtn.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = (event) => {
+                    image.src = event.target.result;
+                    image.style.display = 'block';
+                    resetOverlay();
+                };
+                reader.readAsDataURL(file);
+            }
+        });
+
+        // Transformations
+        function updateTransform() {
+            container.style.transform = `translate(${state.x}px, ${state.y}px) scale(${state.scale})`;
+            if (scaleSlider) scaleSlider.value = state.scale;
+        }
+
+        function resetOverlay() {
+            state.x = 0;
+            state.y = 0;
+            state.scale = 1;
+            updateTransform();
+        }
+
+        // Pointer Events API (Pinch and Drag)
+        container.addEventListener('pointerdown', (e) => {
+            if (state.isLocked) return;
+            state.pointers.set(e.pointerId, e);
+
+            if (state.pointers.size === 1) {
+                state.isDragging = true;
+                state.lastPointerPos = { x: e.clientX, y: e.clientY };
+            } else if (state.pointers.size === 2) {
+                state.isDragging = false;
+                state.isPinching = true;
+                const ptrs = Array.from(state.pointers.values());
+                state.initialDistance = Math.hypot(ptrs[0].clientX - ptrs[1].clientX, ptrs[0].clientY - ptrs[1].clientY);
+                state.initialScale = state.scale;
+            }
+            container.setPointerCapture(e.pointerId);
+        });
+
+        container.addEventListener('pointermove', (e) => {
+            if (state.isLocked) return;
+            if (!state.pointers.has(e.pointerId)) return;
+            state.pointers.set(e.pointerId, e);
+
+            if (state.isPinching && state.pointers.size === 2) {
+                const ptrs = Array.from(state.pointers.values());
+                const currentDist = Math.hypot(ptrs[0].clientX - ptrs[1].clientX, ptrs[0].clientY - ptrs[1].clientY);
+                state.scale = state.initialScale * (currentDist / state.initialDistance);
+                updateTransform();
+            } else if (state.isDragging && state.pointers.size === 1) {
+                const dx = e.clientX - state.lastPointerPos.x;
+                const dy = e.clientY - state.lastPointerPos.y;
+                state.x += dx;
+                state.y += dy;
+                state.lastPointerPos = { x: e.clientX, y: e.clientY };
+                updateTransform();
+            }
+        });
+
+        container.addEventListener('pointerup', (e) => {
+            state.pointers.delete(e.pointerId);
+            if (state.pointers.size < 2) state.isPinching = false;
+            if (state.pointers.size === 0) state.isDragging = false;
+        });
+
+        container.addEventListener('pointercancel', (e) => {
+            state.pointers.delete(e.pointerId);
+            state.isDragging = false;
+            state.isPinching = false;
+        });
+
+        // HUD Controls
+        opacitySlider.addEventListener('input', (e) => {
+            image.style.opacity = e.target.value;
+        });
+
+        scaleSlider.addEventListener('input', (e) => {
+            state.scale = parseFloat(e.target.value);
+            updateTransform();
+        });
+
+        mirrorBtn.addEventListener('click', () => {
+            state.isMirrored = !state.isMirrored;
+            video.classList.toggle('mirrored', state.isMirrored);
+            mirrorBtn.classList.toggle('active', state.isMirrored);
+        });
+
+        contrastBtn.addEventListener('click', () => {
+            state.isHighContrast = !state.isHighContrast;
+            image.classList.toggle('high-contrast', state.isHighContrast);
+            contrastBtn.classList.toggle('active', state.isHighContrast);
+
+            // Disable individual blur when in high contrast if needed, or maintain both
+            if (state.isHighContrast) {
+                image.style.filter = ''; // Let the class handle it
+            }
+        });
+
+        lockBtn.addEventListener('click', () => {
+            state.isLocked = !state.isLocked;
+            lockBtn.textContent = state.isLocked ? '🔒' : '🔓';
+            lockBtn.classList.toggle('active', state.isLocked);
+            container.style.pointerEvents = state.isLocked ? 'none' : 'auto';
+        });
+
+        resetBtn.addEventListener('click', resetOverlay);
+
+        // Visibility Toggle
+        hudToggle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            hud.classList.toggle('hidden');
+        });
+
+        document.addEventListener('click', (e) => {
+            if (!hud.contains(e.target) && e.target !== hudToggle) {
+                hud.classList.add('hidden');
+            }
+        });
+
+        // Start App
+        initCamera();
+        updateTransform();
+    </script>
+
+</body>
+
+</html>
