@@ -73,10 +73,18 @@
             justify-content: center;
             align-items: center;
             will-change: transform;
+            transform-origin: center center;
         }
 
         #overlay-image {
-            max-width: none;
+            /* Fit the uploaded image to the screen so scale 1 means "fits the view".
+               Without this the image renders at its natural pixel size (huge photos
+               could never be shrunk small enough). */
+            max-width: 100vw;
+            max-height: 100vh;
+            max-height: 100dvh;
+            width: auto;
+            height: auto;
             opacity: 0.5;
             filter: blur(0px);
             transition: opacity 0.1s linear, filter 0.1s linear;
@@ -247,7 +255,7 @@
         <video id="camera-video" autoplay playsinline webkit-playsinline muted preload="auto"></video>
 
         <div id="overlay-container">
-            <img id="overlay-image" src="" alt="" style="display: none;">
+            <img id="overlay-image" alt="" style="display: none;">
         </div>
 
         <button id="hud-toggle">⚙️</button>
@@ -260,7 +268,7 @@
 
             <div class="control-row">
                 <label>Scale</label>
-                <input type="range" id="scale-slider" min="0.1" max="5" step="0.05" value="1">
+                <input type="range" id="scale-slider" min="0" max="1000" step="1" value="741">
             </div>
 
             <div class="button-group">
@@ -510,9 +518,30 @@
         });
 
         // Transformations
+        // Zoom range: 1% to 500% of the fitted image size.
+        const MIN_SCALE = 0.01;
+        const MAX_SCALE = 5;
+        const SLIDER_STEPS = 1000;
+        const SCALE_LOG_RANGE = Math.log(MAX_SCALE / MIN_SCALE);
+
+        function clamp(value, min, max) {
+            return Math.min(max, Math.max(min, value));
+        }
+
+        // The slider is logarithmic: it gives fine control at small sizes (where a
+        // linear slider would jump from 1% to 6% with a single pixel of movement).
+        function scaleToSlider(scale) {
+            const normalized = Math.log(clamp(scale, MIN_SCALE, MAX_SCALE) / MIN_SCALE) / SCALE_LOG_RANGE;
+            return Math.round(normalized * SLIDER_STEPS);
+        }
+
+        function sliderToScale(value) {
+            return MIN_SCALE * Math.pow(MAX_SCALE / MIN_SCALE, value / SLIDER_STEPS);
+        }
+
         function updateTransform() {
             container.style.transform = `translate(${state.x}px, ${state.y}px) scale(${state.scale})`;
-            if (scaleSlider) scaleSlider.value = state.scale;
+            if (scaleSlider) scaleSlider.value = scaleToSlider(state.scale);
         }
 
         function resetOverlay() {
@@ -534,7 +563,10 @@
                 state.isDragging = false;
                 state.isPinching = true;
                 const ptrs = Array.from(state.pointers.values());
-                state.initialDistance = Math.hypot(ptrs[0].clientX - ptrs[1].clientX, ptrs[0].clientY - ptrs[1].clientY);
+                state.initialDistance = Math.max(
+                    Math.hypot(ptrs[0].clientX - ptrs[1].clientX, ptrs[0].clientY - ptrs[1].clientY),
+                    1
+                );
                 state.initialScale = state.scale;
             }
             container.setPointerCapture(e.pointerId);
@@ -548,7 +580,7 @@
             if (state.isPinching && state.pointers.size === 2) {
                 const ptrs = Array.from(state.pointers.values());
                 const currentDist = Math.hypot(ptrs[0].clientX - ptrs[1].clientX, ptrs[0].clientY - ptrs[1].clientY);
-                state.scale = state.initialScale * (currentDist / state.initialDistance);
+                state.scale = clamp(state.initialScale * (currentDist / state.initialDistance), MIN_SCALE, MAX_SCALE);
                 updateTransform();
             } else if (state.isDragging && state.pointers.size === 1) {
                 const dx = e.clientX - state.lastPointerPos.x;
@@ -563,14 +595,37 @@
         container.addEventListener('pointerup', (e) => {
             state.pointers.delete(e.pointerId);
             if (state.pointers.size < 2) state.isPinching = false;
-            if (state.pointers.size === 0) state.isDragging = false;
+
+            if (state.pointers.size === 1) {
+                // Keep dragging with the finger that is still down after a pinch.
+                const remaining = Array.from(state.pointers.values())[0];
+                state.isDragging = true;
+                state.lastPointerPos = { x: remaining.clientX, y: remaining.clientY };
+            } else if (state.pointers.size === 0) {
+                state.isDragging = false;
+            }
         });
 
         container.addEventListener('pointercancel', (e) => {
             state.pointers.delete(e.pointerId);
-            state.isDragging = false;
-            state.isPinching = false;
+            if (state.pointers.size < 2) state.isPinching = false;
+
+            if (state.pointers.size === 1) {
+                const remaining = Array.from(state.pointers.values())[0];
+                state.isDragging = true;
+                state.lastPointerPos = { x: remaining.clientX, y: remaining.clientY };
+            } else if (state.pointers.size === 0) {
+                state.isDragging = false;
+            }
         });
+
+        // Desktop / trackpad zoom (trackpad pinch arrives as ctrl + wheel).
+        container.addEventListener('wheel', (e) => {
+            if (state.isLocked || !image.src) return;
+            e.preventDefault();
+            state.scale = clamp(state.scale * Math.exp(-e.deltaY * 0.002), MIN_SCALE, MAX_SCALE);
+            updateTransform();
+        }, { passive: false });
 
         // HUD Controls
         opacitySlider.addEventListener('input', (e) => {
@@ -578,7 +633,7 @@
         });
 
         scaleSlider.addEventListener('input', (e) => {
-            state.scale = parseFloat(e.target.value);
+            state.scale = sliderToScale(parseFloat(e.target.value));
             updateTransform();
         });
 
