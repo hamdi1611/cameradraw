@@ -33,9 +33,11 @@
         }
 
         #app {
-            position: relative;
+            position: fixed;
+            inset: 0;
             width: 100%;
             height: 100%;
+            height: 100dvh;
             display: flex;
             justify-content: center;
             align-items: center;
@@ -50,11 +52,15 @@
             height: 100%;
             object-fit: cover;
             z-index: 1;
+            background: #000;
+            transform: translateZ(0);
+            -webkit-transform: translateZ(0);
             transition: transform 0.3s ease;
         }
 
         #camera-video.mirrored {
-            transform: scaleX(-1);
+            transform: translateZ(0) scaleX(-1);
+            -webkit-transform: translateZ(0) scaleX(-1);
         }
 
         /* Overlay Image Container */
@@ -193,13 +199,52 @@
             stroke-linecap: round;
             stroke-linejoin: round;
         }
+
+        /* Camera Start / Recovery Overlay (iOS blocks autoplay of streams until a gesture in some cases) */
+        #start-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 20;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            gap: 16px;
+            padding: 24px;
+            background: rgba(0, 0, 0, 0.82);
+            text-align: center;
+            cursor: pointer;
+            -webkit-tap-highlight-color: transparent;
+            touch-action: manipulation;
+        }
+
+        #start-overlay.hidden {
+            display: none;
+        }
+
+        #start-message {
+            max-width: 300px;
+            font-size: 15px;
+            line-height: 1.4;
+            color: #fff;
+        }
+
+        #start-btn {
+            background: var(--bg-glass-heavy);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: #fff;
+            font-size: 16px;
+            padding: 14px 28px;
+            border-radius: 999px;
+            cursor: pointer;
+        }
     </style>
 </head>
 
 <body>
 
     <div id="app">
-        <video id="camera-video" autoplay playsinline muted></video>
+        <video id="camera-video" autoplay playsinline webkit-playsinline muted preload="auto"></video>
 
         <div id="overlay-container">
             <img id="overlay-image" src="" alt="" style="display: none;">
@@ -228,6 +273,11 @@
         </div>
 
         <input type="file" id="file-input" accept="image/*">
+
+        <div id="start-overlay" class="hidden" role="button" tabindex="0">
+            <p id="start-message">Tap to start the camera preview</p>
+            <button id="start-btn" type="button">Start Camera</button>
+        </div>
     </div>
 
     <script>
@@ -261,20 +311,188 @@
         const contrastBtn = document.getElementById('contrast-btn');
         const lockBtn = document.getElementById('lock-btn');
         const resetBtn = document.getElementById('reset-btn');
+        const startOverlay = document.getElementById('start-overlay');
+        const startMessage = document.getElementById('start-message');
+        const startBtn = document.getElementById('start-btn');
+
+        // Camera state
+        let cameraStream = null;
+        let renderCheckTimer = null;
+
+        function showStartOverlay(message, buttonText) {
+            startMessage.textContent = message || 'Tap to start the camera preview';
+            startBtn.textContent = buttonText || 'Start Camera';
+            startOverlay.classList.remove('hidden');
+        }
+
+        function hideStartOverlay() {
+            startOverlay.classList.add('hidden');
+        }
+
+        function hasLiveVideoTrack() {
+            return !!(cameraStream && cameraStream.getVideoTracks().some(track => track.readyState === 'live'));
+        }
+
+        function isVideoPlaying() {
+            return !!(cameraStream && video.readyState >= 2 && !video.paused && !video.ended && video.videoWidth > 0);
+        }
+
+        async function playVideo() {
+            if (!cameraStream) return false;
+            video.muted = true;
+            video.defaultMuted = true;
+            video.playsInline = true;
+            try {
+                await video.play();
+            } catch (err) {
+                // iOS Safari can reject play() until the user taps (e.g. after the permission
+                // prompt, in Low Power Mode, or in some in-app browsers).
+                console.warn('Video playback blocked:', err);
+                return false;
+            }
+            return isVideoPlaying();
+        }
 
         // Initialization: Camera
         async function initCamera() {
+            if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+                showStartOverlay('Camera is not available here. Open this page over HTTPS in Safari or Chrome.', 'Retry');
+                return;
+            }
+
             try {
-                const stream = await navigator.mediaDevices.getUserMedia({
-                    video: { facingMode: 'environment' },
-                    audio: false
-                });
+                let stream;
+                try {
+                    stream = await navigator.mediaDevices.getUserMedia({
+                        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+                        audio: false
+                    });
+                } catch (constraintErr) {
+                    // Some iOS/WebViews reject facingMode constraints; fall back to any camera.
+                    stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+                }
+
+                if (cameraStream) {
+                    cameraStream.getTracks().forEach(track => track.stop());
+                }
+                cameraStream = stream;
+
+                // iOS requires these as properties/attributes before playback can start inline.
                 video.srcObject = stream;
+                video.muted = true;
+                video.defaultMuted = true;
+                video.playsInline = true;
+                video.setAttribute('playsinline', '');
+                video.setAttribute('webkit-playsinline', '');
+                video.setAttribute('muted', '');
+                video.setAttribute('autoplay', '');
+
+                stream.getVideoTracks().forEach(track => {
+                    track.addEventListener('ended', () => {
+                        if (cameraStream === stream) {
+                            showStartOverlay('Camera stopped. Tap to restart.', 'Restart Camera');
+                        }
+                    });
+                });
+
+                const started = await playVideo();
+                if (!started) {
+                    // Try again once metadata is ready; if it still doesn't render, ask for a tap.
+                    video.addEventListener('loadedmetadata', () => {
+                        if (video.paused) playVideo();
+                    }, { once: true });
+                }
+
+                // On some iPhones the track is live but the element never paints a frame.
+                clearTimeout(renderCheckTimer);
+                renderCheckTimer = setTimeout(() => {
+                    if (!isVideoPlaying()) {
+                        showStartOverlay('Tap to start the camera preview', 'Start Camera');
+                    }
+                }, 1500);
             } catch (err) {
-                console.error("Camera access denied:", err);
-                alert("Camera access is required for this app.");
+                console.error('Camera access denied:', err);
+                const denied = err && (err.name === 'NotAllowedError' || err.name === 'SecurityError');
+                showStartOverlay(
+                    denied
+                        ? 'Camera permission was denied. Allow camera access for Safari in Settings, then tap Retry.'
+                        : 'Unable to start camera. Tap to retry.',
+                    'Retry Camera'
+                );
             }
         }
+
+        // Keep the preview alive when returning to the tab / rotating the device.
+        video.addEventListener('playing', () => {
+            clearTimeout(renderCheckTimer);
+            hideStartOverlay();
+        });
+
+        video.addEventListener('loadedmetadata', () => {
+            if (cameraStream && video.paused) playVideo();
+        });
+
+        video.addEventListener('canplay', () => {
+            if (cameraStream && video.paused) playVideo();
+        });
+
+        // iOS needs a user gesture to (re)start stream playback in several situations.
+        let startInProgress = false;
+        async function handleStartTap(e) {
+            if (e) {
+                e.preventDefault();
+                e.stopPropagation();
+            }
+            if (startInProgress) return;
+            startInProgress = true;
+            startBtn.textContent = 'Starting…';
+            try {
+                if (hasLiveVideoTrack()) {
+                    const ok = await playVideo();
+                    if (ok) {
+                        hideStartOverlay();
+                    } else {
+                        // Fresh stream often fixes a stalled first frame on iOS.
+                        await initCamera();
+                    }
+                } else {
+                    await initCamera();
+                }
+            } finally {
+                startInProgress = false;
+            }
+        }
+
+        startOverlay.addEventListener('click', handleStartTap);
+        startOverlay.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') handleStartTap(e);
+        });
+
+        document.addEventListener('pointerdown', () => {
+            if (cameraStream && video.paused && startOverlay.classList.contains('hidden')) {
+                playVideo().then((ok) => {
+                    if (!ok) showStartOverlay('Tap to resume the camera preview', 'Resume Camera');
+                });
+            }
+        }, { passive: true });
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState !== 'visible') return;
+            if (!cameraStream) return;
+            if (!hasLiveVideoTrack()) {
+                showStartOverlay('Camera stopped. Tap to restart.', 'Restart Camera');
+                return;
+            }
+            if (video.paused) {
+                playVideo().then((ok) => {
+                    if (!ok) showStartOverlay('Tap to resume the camera preview', 'Resume Camera');
+                });
+            }
+        });
+
+        window.addEventListener('pageshow', () => {
+            if (cameraStream && video.paused) playVideo();
+        });
 
         // Image Upload
         uploadBtn.addEventListener('click', () => fileInput.click());
